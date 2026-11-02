@@ -3,10 +3,10 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Plus, Edit, Trash2, Search, X, Tag, Layers, Power, Percent, Package, AlertTriangle, BadgePercent, Upload, Download, ArrowUpDown, ArrowUp, ArrowDown, ChevronDown, ImageOff, ExternalLink, ScanBarcode } from "lucide-react";
+import { Plus, Edit, Trash2, Search, X, Tag, Layers, Power, Percent, Package, AlertTriangle, BadgePercent, Upload, Download, ArrowUpDown, ArrowUp, ArrowDown, ChevronDown, ImageOff, ExternalLink, ScanBarcode, Link2, Unlink } from "lucide-react";
 import {
   adminListProductos, adminUpsertProducto, adminDeleteProducto, adminToggleProductoActivo,
-  adminListCategorias, adminListGrupos, adminBulkProductos,
+  adminListCategorias, adminListGrupos, adminListMarcas, adminBulkProductos,
   adminExportProductos, adminUpsertGroupWeight, adminFindProductoByBarcode,
   adminSearchProductImages, adminAssignProductImage
 } from "@/lib/admin.functions";
@@ -19,7 +19,7 @@ import { BarcodeScannerModal } from "@/components/BarcodeScannerModal";
 export const Route = createFileRoute("/_authenticated/admin/productos")({ component: AdminProductos });
 
 type ProductoForm = {
-  id?: number; nombre: string; descripcion: string; categoria: string; grupo: string;
+  id?: number; nombre: string; descripcion: string; categoria: string; grupo: string; marca: string;
   sku: string; precio: number; stock: number;
   codigo_fabricante: string; precio_vta_sin_iva: number | null;
   image_url: string; image_webp: string;
@@ -30,7 +30,7 @@ type ProductSortBy = "id" | "nombre" | "precio" | "stock" | "erp_updated_at";
 type SortDir = "asc" | "desc";
 
 const empty: ProductoForm = {
-  nombre: "", descripcion: "", categoria: "", grupo: "", sku: "", precio: 0, stock: 0,
+  nombre: "", descripcion: "", categoria: "", grupo: "", marca: "", sku: "", precio: 0, stock: 0,
   codigo_fabricante: "", precio_vta_sin_iva: null,
   image_url: "", image_webp: "", activo: true, precio_oferta: null, oferta_hasta: null,
   peso_kg: null,
@@ -46,6 +46,7 @@ function AdminProductos() {
   const exportProductos = useServerFn(adminExportProductos);
   const listCategorias = useServerFn(adminListCategorias);
   const listGrupos = useServerFn(adminListGrupos);
+  const listMarcas = useServerFn(adminListMarcas);
   const findByBarcode = useServerFn(adminFindProductoByBarcode);
   const searchImages = useServerFn(adminSearchProductImages);
   const assignImage = useServerFn(adminAssignProductImage);
@@ -56,6 +57,7 @@ function AdminProductos() {
   const [page, setPage] = useState(1);
   const [cat, setCat] = useState("");
   const [grupo, setGrupo] = useState("");
+  const [marca, setMarca] = useState("");
   const [activo, setActivo] = useState<"all" | "yes" | "no">("all");
   const [conNumeros, setConNumeros] = useState(false);
   const [sortBy, setSortBy] = useState<ProductSortBy>("id");
@@ -68,15 +70,20 @@ function AdminProductos() {
   const [pesosOpen, setPesosOpen] = useState(false);
 
   const { data } = useQuery({
-    queryKey: ["admin-productos", q, page, cat, grupo, activo, conNumeros, sortBy, sortDir],
-    queryFn: () => list({ data: { q: q || null, page, cat: cat || null, grupo: grupo || null, activo, conNumeros: conNumeros || undefined, sortBy, sortDir } }),
+    queryKey: ["admin-productos", q, page, cat, grupo, marca, activo, conNumeros, sortBy, sortDir],
+    queryFn: () => list({ data: { q: q || null, page, cat: cat || null, grupo: grupo || null, marca: marca || null, activo, conNumeros: conNumeros || undefined, sortBy, sortDir } }),
   });
 
   const { data: categorias } = useQuery({ queryKey: ["admin-categorias"], queryFn: () => listCategorias() });
   const { data: grupos } = useQuery({ queryKey: ["admin-grupos"], queryFn: () => listGrupos() });
+  const { data: marcas } = useQuery({ queryKey: ["admin-marcas"], queryFn: () => listMarcas() });
   const { data: gruposFiltrados } = useQuery({
     queryKey: ["admin-grupos-filtrados", cat],
     queryFn: () => listGrupos({ data: { cat: cat || null } }),
+  });
+  const { data: marcasFiltradas } = useQuery({
+    queryKey: ["admin-marcas-filtradas", cat],
+    queryFn: () => listMarcas({ data: { cat: cat || null } }),
   });
 
   const pageIds = useMemo(() => (data?.rows ?? []).map((p: any) => p.id as number), [data]);
@@ -121,6 +128,7 @@ function AdminProductos() {
         payload.q = q || null;
         payload.cat = cat || null;
         payload.grupo = grupo || null;
+        payload.marca = marca || null;
         payload.activo = activo;
         payload.conNumeros = conNumeros || undefined;
       }
@@ -136,6 +144,7 @@ function AdminProductos() {
         ID: r.id,
         SKU: r.sku || "",
         Nombre: r.nombre || "",
+        Marca: r.marca || "",
         "Cód. Fabricante": r.codigo_fabricante || "",
         "Precio sin IVA": r.precio_vta_sin_iva || 0,
         Precio: r.precio || 0,
@@ -168,6 +177,7 @@ function AdminProductos() {
         descripcion: producto.descripcion || null,
         categoria: producto.categoria || null,
         grupo: producto.grupo || null,
+        marca: producto.marca || null,
         sku: producto.sku || null,
         precio: Number(producto.precio),
         stock: Number(producto.stock),
@@ -185,6 +195,7 @@ function AdminProductos() {
         setEditing(null);
       }
       qc.invalidateQueries({ queryKey: ["admin-productos"] });
+      qc.invalidateQueries({ queryKey: ["admin-marcas"] });
     } catch (e: any) {
       toast.error(e?.message || "Error al guardar el producto");
     }
@@ -196,6 +207,7 @@ function AdminProductos() {
     toast.success("Eliminado");
     setSelected((prev) => { const n = new Set(prev); n.delete(id); return n; });
     qc.invalidateQueries({ queryKey: ["admin-productos"] });
+    qc.invalidateQueries({ queryKey: ["admin-marcas"] });
   }
 
   async function toggleEstado(p: any) {
@@ -219,6 +231,7 @@ function AdminProductos() {
       qc.invalidateQueries({ queryKey: ["admin-productos"] });
       qc.invalidateQueries({ queryKey: ["admin-categorias"] });
       qc.invalidateQueries({ queryKey: ["admin-grupos"] });
+      qc.invalidateQueries({ queryKey: ["admin-marcas"] });
       if (payload.action === "delete") clearSelection();
     } catch (e: any) {
       toast.error(e?.message ?? "Error en acción masiva");
@@ -259,11 +272,11 @@ function AdminProductos() {
         </div>
       </div>
 
-      <div className="grid gap-2 mb-4 sm:grid-cols-2 lg:grid-cols-[minmax(260px,1fr)_180px_180px_170px_auto_auto_auto] lg:items-center">
+      <div className="grid gap-2 mb-4 sm:grid-cols-2 lg:grid-cols-[minmax(240px,1fr)_160px_160px_160px_150px_auto_auto_auto] lg:items-center">
         <div className="relative sm:col-span-2 lg:col-span-1">
           <Search className="size-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
           <input
-            placeholder="Buscar por nombre, SKU o código fabricante..."
+            placeholder="Buscar por nombre, SKU, marca o código fabricante..."
             value={q}
             onChange={(e) => { setQ(e.target.value); setPage(1); }}
             className="w-full pl-9 pr-3 py-2 border border-border bg-background outline-none focus:border-primary text-sm"
@@ -280,6 +293,12 @@ function AdminProductos() {
           options={(gruposFiltrados as string[]) ?? []}
           value={grupo}
           onChange={(g) => { setGrupo(g); setPage(1); }}
+        />
+        <SearchSelect
+          placeholder="Buscar Marca..."
+          options={(marcasFiltradas as string[]) ?? []}
+          value={marca}
+          onChange={(m) => { setMarca(m); setPage(1); }}
         />
         <select value={activo} onChange={(e) => { setActivo(e.target.value as any); setPage(1); }} className="w-full border border-border bg-background px-3 py-2 text-sm">
           <option value="all">Activos e inactivos</option>
@@ -335,6 +354,7 @@ function AdminProductos() {
               <th className="text-left px-3 py-2 hidden xl:table-cell whitespace-nowrap">Cód. fabricante</th>
               <th className="text-left px-3 py-2 hidden lg:table-cell whitespace-nowrap">Categoría</th>
               <th className="text-left px-3 py-2 hidden xl:table-cell whitespace-nowrap">Grupo</th>
+              <th className="text-left px-3 py-2 hidden lg:table-cell whitespace-nowrap">Marca</th>
               <th className="text-right px-3 py-2 hidden xl:table-cell whitespace-nowrap">Sin IVA</th>
               <th className="text-right px-3 py-2 whitespace-nowrap">
                 <SortHeader label="Precio" active={sortBy === "precio"} dir={sortDir} align="right" onClick={() => changeSort("precio")} />
@@ -364,8 +384,25 @@ function AdminProductos() {
                     </div>
                   </td>
                   <td className="px-3 py-2">
-                    {p.nombre}
-                    {enOferta && <BadgePercent className="inline-block size-3.5 ml-1.5 text-primary" />}
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span>{p.nombre}</span>
+                      {p.marca && (
+                        <span className="inline-flex items-center text-[10px] font-semibold bg-accent text-accent-foreground px-1.5 py-0.5 rounded border border-border">
+                          {p.marca}
+                        </span>
+                      )}
+                      {p.variante_nombre && (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-semibold bg-primary/20 text-primary-foreground px-1.5 py-0.5 rounded border border-primary/30">
+                          <Link2 className="size-2.5" /> {p.variante_nombre}
+                        </span>
+                      )}
+                      {p.parent_id && (
+                        <span className="text-[10px] bg-muted text-muted-foreground px-1.5 py-0.5 rounded">
+                          (Variante de #{p.parent_id})
+                        </span>
+                      )}
+                      {enOferta && <BadgePercent className="inline-block size-3.5 text-primary" />}
+                    </div>
                   </td>
                   <td className="px-3 py-2 hidden md:table-cell text-muted-foreground">{p.sku}</td>
                   <td className="px-3 py-2 hidden xl:table-cell text-muted-foreground">{p.codigo_fabricante || "-"}</td>
@@ -379,6 +416,11 @@ function AdminProductos() {
                     <div className={`text-xs truncate max-w-[120px] ${groupHasNum ? "text-amber-700 font-semibold" : "text-muted-foreground"}`} title={p.grupo ?? ""}>
                       {p.grupo ?? "-"}
                       {groupHasNum && " ⚠️"}
+                    </div>
+                  </td>
+                  <td className="px-3 py-2 hidden lg:table-cell">
+                    <div className="text-xs font-medium text-foreground truncate max-w-[110px]" title={p.marca ?? ""}>
+                      {p.marca ?? "-"}
                     </div>
                   </td>
                   <td className="px-3 py-2 hidden xl:table-cell text-right text-muted-foreground">{p.precio_vta_sin_iva != null ? formatARS(Number(p.precio_vta_sin_iva)) : "-"}</td>
@@ -472,8 +514,11 @@ function AdminProductos() {
           <span className="text-xs font-semibold pr-2 border-r border-background/30 mr-1 whitespace-nowrap">
             {selected.size} seleccionado{selected.size === 1 ? "" : "s"}
           </span>
+          <BulkBtn icon={<Link2 className="size-3.5 text-primary" />} label="Agrupar variantes" onClick={() => setBulkOpen("group_variants")} />
+          <BulkBtn icon={<Unlink className="size-3.5" />} label="Desagrupar" onClick={() => setBulkOpen("ungroup_variants")} />
           <BulkBtn icon={<Tag className="size-3.5" />} label="Categoría" onClick={() => setBulkOpen("categoria")} />
-          <BulkBtn icon={<Layers className="size-3.5" />} label="Marca" onClick={() => setBulkOpen("grupo")} />
+          <BulkBtn icon={<Layers className="size-3.5" />} label="Grupo" onClick={() => setBulkOpen("grupo")} />
+          <BulkBtn icon={<Tag className="size-3.5" />} label="Marca" onClick={() => setBulkOpen("marca")} />
           <BulkBtn icon={<Power className="size-3.5" />} label="Estado" onClick={() => setBulkOpen("activo")} />
           <BulkBtn icon={<Percent className="size-3.5" />} label="Precio %" onClick={() => setBulkOpen("precio")} />
           <BulkBtn icon={<Package className="size-3.5" />} label="Stock" onClick={() => setBulkOpen("stock")} />
@@ -490,14 +535,16 @@ function AdminProductos() {
         <BulkDialog
           kind={bulkOpen}
           count={selected.size}
+          selectedProducts={(data?.rows ?? []).filter((p: any) => selected.has(p.id))}
           categorias={(categorias as string[]) ?? []}
           grupos={(grupos as string[]) ?? []}
+          marcas={(marcas as string[]) ?? []}
           onClose={() => setBulkOpen(null)}
           onConfirm={runBulk}
         />
       )}
 
-      {editing && <ProductoModal value={editing} categorias={(categorias as string[]) ?? []} grupos={(grupos as string[]) ?? []} onClose={() => setEditing(null)} onSave={save} />}
+      {editing && <ProductoModal value={editing} categorias={(categorias as string[]) ?? []} grupos={(grupos as string[]) ?? []} marcas={(marcas as string[]) ?? []} onClose={() => setEditing(null)} onSave={save} />}
       {pesosOpen && <PesosGruposModal grupos={(grupos as string[]) ?? []} onClose={() => setPesosOpen(false)} />}
       {scannerOpen && (
         <BarcodeScannerModal
@@ -527,6 +574,7 @@ function AdminProductos() {
               descripcion: p.descripcion ?? "",
               categoria: p.categoria ?? "",
               grupo: p.grupo ?? "",
+              marca: p.marca ?? "",
               sku: p.sku ?? "",
               precio: Number(p.precio ?? 0),
               stock: p.stock ?? 0,
@@ -650,16 +698,18 @@ function ProductAdminCard({ product: p, selected, enOferta, onToggle, onEdit, on
 
 // === BULK DIALOG ===
 
-type BulkKind = "categoria" | "grupo" | "activo" | "precio" | "stock" | "oferta" | "delete" | "delete_photos";
+type BulkKind = "categoria" | "grupo" | "marca" | "activo" | "precio" | "stock" | "oferta" | "delete" | "delete_photos" | "group_variants" | "ungroup_variants";
 
-function BulkDialog({ kind, count, categorias, grupos, onClose, onConfirm }: {
+function BulkDialog({ kind, count, selectedProducts, categorias, grupos, marcas, onClose, onConfirm }: {
   kind: BulkKind; count: number;
-  categorias: string[]; grupos: string[];
+  selectedProducts: any[];
+  categorias: string[]; grupos: string[]; marcas: string[];
   onClose: () => void;
   onConfirm: (payload: any) => Promise<void>;
 }) {
   const [categoria, setCategoria] = useState("");
   const [grupo, setGrupo] = useState("");
+  const [marca, setMarca] = useState("");
   const [activo, setActivo] = useState(true);
   const [pct, setPct] = useState(0);
   const [stock, setStock] = useState(0);
@@ -669,11 +719,36 @@ function BulkDialog({ kind, count, categorias, grupos, onClose, onConfirm }: {
   const [confirm, setConfirm] = useState(kind === "delete" || kind === "precio" || kind === "delete_photos");
   const [acked, setAcked] = useState(false);
 
+  const [parentId, setParentId] = useState<number>(() => selectedProducts[0]?.id ?? 0);
+  const [parentNombre, setParentNombre] = useState<string>(() => {
+    // Sugerir nombre común limpio eliminando medidas típicas al final
+    const first = selectedProducts[0]?.nombre || "";
+    return first.replace(/\b\d+(\.\d+)?\s*(mm|cm|m|v|w|a|pzs|pz|''|")\b/gi, "").trim();
+  });
+
+  // Estado de cada variante con su etiqueta sugerida
+  const [variantList, setVariantList] = useState<{ id: number; nombre: string; sku: string; variante_nombre: string; es_principal: boolean }[]>(() => {
+    return selectedProducts.map((p, idx) => {
+      // Auto-extraer medida (ej: "10MM", "12MM", "1/2")
+      const match = p.nombre?.match(/(\d+[\/.]?\d*\s*(?:mm|cm|m|v|w|a|pzs|pz|''|"|pulg))|(?:\b(?:sae|enc\.)?\s*\(?\d+[\/.]?\d*\)?)/i);
+      const suggestedLabel = match ? match[0].trim() : (p.sku || `Variante ${idx + 1}`);
+      return {
+        id: p.id,
+        nombre: p.nombre,
+        sku: p.sku || "",
+        variante_nombre: suggestedLabel,
+        es_principal: idx === 0,
+      };
+    });
+  });
+
   const titles: Record<BulkKind, string> = {
-    categoria: "Cambiar categoría", grupo: "Cambiar marca / grupo", activo: "Activar / desactivar",
+    categoria: "Cambiar categoría", grupo: "Cambiar grupo", marca: "Cambiar marca comercial", activo: "Activar / desactivar",
     precio: "Ajuste de precio por porcentaje", stock: "Establecer stock",
     oferta: "Crear / quitar oferta", delete: "Eliminar productos",
     delete_photos: "Borrar fotos",
+    group_variants: "🔗 Agrupar como variantes de un solo producto",
+    ungroup_variants: "Desvincular variantes (separar productos)",
   };
 
   async function go() {
@@ -683,6 +758,7 @@ function BulkDialog({ kind, count, categorias, grupos, onClose, onConfirm }: {
       switch (kind) {
         case "categoria": payload = { action: "set_categoria", categoria: categoria || null }; break;
         case "grupo": payload = { action: "set_grupo", grupo: grupo || null }; break;
+        case "marca": payload = { action: "set_marca", marca: marca || null }; break;
         case "activo": payload = { action: "set_activo", activo }; break;
         case "precio":
           if (!isFinite(pct) || pct === 0) { toast.error("Ingresá un porcentaje distinto de 0"); setBusy(false); return; }
@@ -697,6 +773,28 @@ function BulkDialog({ kind, count, categorias, grupos, onClose, onConfirm }: {
           break;
         case "delete": payload = { action: "delete" }; break;
         case "delete_photos": payload = { action: "delete_photos" }; break;
+        case "group_variants": {
+          if (!parentId) {
+            toast.error("Seleccioná el producto principal");
+            setBusy(false);
+            return;
+          }
+          payload = {
+            action: "group_variants",
+            parentId,
+            parentNombre: parentNombre.trim() || undefined,
+            variantes: variantList.map((v) => ({
+              id: v.id,
+              variante_nombre: v.variante_nombre.trim() || `Variante ${v.id}`,
+              es_principal: v.id === parentId,
+            })),
+          };
+          break;
+        }
+        case "ungroup_variants": {
+          payload = { action: "ungroup_variants" };
+          break;
+        }
       }
       await onConfirm(payload);
     } finally { setBusy(false); }
@@ -704,9 +802,74 @@ function BulkDialog({ kind, count, categorias, grupos, onClose, onConfirm }: {
 
   return (
     <div className="fixed inset-0 z-50 bg-black/50 grid place-items-end sm:place-items-center p-2 sm:p-4" onClick={onClose}>
-      <div onClick={(e) => e.stopPropagation()} className="bg-background border border-border max-w-md w-full max-h-[92vh] overflow-auto p-4 sm:p-6">
+      <div onClick={(e) => e.stopPropagation()} className={`bg-background border border-border ${kind === "group_variants" ? "max-w-2xl" : "max-w-md"} w-full max-h-[92vh] overflow-auto p-4 sm:p-6`}>
         <h3 className="font-display text-lg mb-1">{titles[kind]}</h3>
         <p className="text-xs text-muted-foreground mb-4">Se aplicará a <strong>{count}</strong> producto{count === 1 ? "" : "s"} seleccionado{count === 1 ? "" : "s"}.</p>
+
+        {kind === "group_variants" && (
+          <div className="space-y-4 mb-4">
+            <div className="p-3 bg-primary/10 border border-primary/20 text-xs text-foreground space-y-1">
+              <p className="font-semibold">¿Cómo funciona?</p>
+              <p>El producto principal será el único visible en el catálogo de la tienda. Al hacer click, el comprador podrá elegir entre estas <strong>{count}</strong> medidas/variantes sin saturar el listado.</p>
+            </div>
+
+            <div>
+              <span className="text-xs uppercase font-medium text-muted-foreground">Nombre público del Producto Principal (opcional)</span>
+              <input
+                type="text"
+                value={parentNombre}
+                onChange={(e) => setParentNombre(e.target.value)}
+                className="w-full mt-1 border border-border bg-background px-3 py-2 text-sm"
+                placeholder="Ej: LLAVE COMBINADA PROFESIONAL"
+              />
+              <span className="text-[11px] text-muted-foreground">Si lo dejás en blanco, mantendrá el nombre actual del producto principal.</span>
+            </div>
+
+            <div>
+              <span className="text-xs uppercase font-medium text-muted-foreground block mb-2">Asignar etiqueta / medida a cada producto:</span>
+              <div className="border border-border divide-y divide-border max-h-60 overflow-y-auto">
+                {variantList.map((item, idx) => {
+                  const isParent = item.id === parentId;
+                  return (
+                    <div key={item.id} className={`p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs ${isParent ? "bg-accent/40" : ""}`}>
+                      <div className="min-w-0 flex-1">
+                        <label className="flex items-center gap-2 cursor-pointer font-medium">
+                          <input
+                            type="radio"
+                            name="principal-parent"
+                            checked={isParent}
+                            onChange={() => setParentId(item.id)}
+                          />
+                          <span className="truncate">{item.nombre}</span>
+                        </label>
+                        <span className="text-[10px] text-muted-foreground pl-5">SKU: {item.sku} {isParent && "· (Producto Padre)"}</span>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="text-muted-foreground">Etiqueta:</span>
+                        <input
+                          type="text"
+                          value={item.variante_nombre}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setVariantList((prev) => prev.map((v) => v.id === item.id ? { ...v, variante_nombre: val } : v));
+                          }}
+                          className="border border-border bg-background px-2 py-1 text-xs w-28 text-center font-bold"
+                          placeholder="Ej: 10mm"
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {kind === "ungroup_variants" && (
+          <div className="mb-4 p-3 border border-border bg-muted/40 text-sm">
+            Se desvincularán estos <strong>{count}</strong> productos. Cada uno volverá a ser un producto independiente e individual en la tienda.
+          </div>
+        )}
 
         {kind === "categoria" && (
           <label className="block mb-4">
@@ -717,9 +880,16 @@ function BulkDialog({ kind, count, categorias, grupos, onClose, onConfirm }: {
         )}
         {kind === "grupo" && (
           <label className="block mb-4">
-            <span className="text-xs uppercase font-medium text-muted-foreground">Nueva marca / grupo</span>
+            <span className="text-xs uppercase font-medium text-muted-foreground">Nuevo grupo / familia</span>
             <input list="grupos-bulk" value={grupo} onChange={(e) => setGrupo(e.target.value)} className="w-full mt-1 border border-border bg-background px-3 py-2 text-sm" placeholder="Dejar vacío para limpiar" />
             <datalist id="grupos-bulk">{grupos.map((g) => <option key={g} value={g} />)}</datalist>
+          </label>
+        )}
+        {kind === "marca" && (
+          <label className="block mb-4">
+            <span className="text-xs uppercase font-medium text-muted-foreground">Nueva marca comercial</span>
+            <input list="marcas-bulk" value={marca} onChange={(e) => setMarca(e.target.value)} className="w-full mt-1 border border-border bg-background px-3 py-2 text-sm" placeholder="Ej: Hamilton, Total, Bremen (o vacío para limpiar)" />
+            <datalist id="marcas-bulk">{marcas.map((m) => <option key={m} value={m} />)}</datalist>
           </label>
         )}
         {kind === "activo" && (
@@ -790,8 +960,8 @@ function BulkDialog({ kind, count, categorias, grupos, onClose, onConfirm }: {
 
 // === EDIT MODAL ===
 
-function ProductoModal({ value, categorias, grupos, onClose, onSave }: {
-  value: ProductoForm; categorias: string[]; grupos: string[];
+function ProductoModal({ value, categorias, grupos, marcas, onClose, onSave }: {
+  value: ProductoForm; categorias: string[]; grupos: string[]; marcas: string[];
   onClose: () => void; onSave: (v: ProductoForm) => Promise<void>;
 }) {
   const [v, setV] = useState(value);
@@ -836,9 +1006,14 @@ function ProductoModal({ value, categorias, grupos, onClose, onSave }: {
               <datalist id="cats-edit">{categorias.map((c) => <option key={c} value={c} />)}</datalist>
             </label>
             <label className="block">
-              <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Marca / Grupo</span>
+              <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Grupo / Familia</span>
               <input list="grupos-edit" value={v.grupo} onChange={(e) => setV({ ...v, grupo: e.target.value })} className="w-full mt-1 border border-border bg-background px-3 py-2 text-sm outline-none focus:border-primary" />
               <datalist id="grupos-edit">{grupos.map((g) => <option key={g} value={g} />)}</datalist>
+            </label>
+            <label className="block sm:col-span-2">
+              <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Marca comercial</span>
+              <input list="marcas-edit" value={v.marca} onChange={(e) => setV({ ...v, marca: e.target.value })} placeholder="Ej: Hamilton, Total, Bremen, Lusqtoff..." className="w-full mt-1 border border-border bg-background px-3 py-2 text-sm outline-none focus:border-primary" />
+              <datalist id="marcas-edit">{marcas.map((m) => <option key={m} value={m} />)}</datalist>
             </label>
             <Field label="Precio (ARS)" type="number" value={String(v.precio)} onChange={(x) => setV({ ...v, precio: Number(x) })} required />
             <Field label="Precio sin IVA" type="number" value={v.precio_vta_sin_iva != null ? String(v.precio_vta_sin_iva) : ""} onChange={(x) => setV({ ...v, precio_vta_sin_iva: x === "" ? null : Number(x) })} />

@@ -4,13 +4,14 @@ import { useEffect, useState } from "react";
 import { Search, X, SlidersHorizontal } from "lucide-react";
 import { Layout } from "@/components/Layout";
 import { ProductCard } from "@/components/ProductCard";
-import { fetchProductos, fetchCategorias, fetchGrupos, type SortKey } from "@/lib/products";
+import { fetchProductos, fetchCategorias, fetchGrupos, fetchMarcas, type SortKey } from "@/lib/products";
 import { useSession, useIsAdmin } from "@/lib/auth";
 
 type SearchParams = {
   q?: string;
   cat?: string;
   grupo?: string;
+  marca?: string;
   min?: number;
   max?: number;
   sort?: SortKey;
@@ -29,6 +30,7 @@ export const Route = createFileRoute("/productos/")({
     q: typeof s.q === "string" ? s.q : undefined,
     cat: typeof s.cat === "string" ? s.cat : undefined,
     grupo: typeof s.grupo === "string" ? s.grupo : undefined,
+    marca: typeof s.marca === "string" ? s.marca : undefined,
     min: typeof s.min === "number" ? s.min : s.min ? Number(s.min) || undefined : undefined,
     max: typeof s.max === "number" ? s.max : s.max ? Number(s.max) || undefined : undefined,
     sort: (["relevance", "price-asc", "price-desc", "name-asc"] as const).includes(s.sort as SortKey)
@@ -71,14 +73,16 @@ function Catalog() {
 
   const cats = useQuery({ queryKey: ["cats", isAdmin], queryFn: () => fetchCategorias(isAdmin) });
   const grupos = useQuery({ queryKey: ["grupos", isAdmin, search.cat], queryFn: () => fetchGrupos(isAdmin, search.cat) });
+  const marcas = useQuery({ queryKey: ["marcas", isAdmin, search.cat], queryFn: () => fetchMarcas(isAdmin, search.cat) });
 
   const products = useQuery({
-    queryKey: ["products", search.q, search.cat, search.grupo, search.min, search.max, sort, page, isAdmin],
+    queryKey: ["products", search.q, search.cat, search.grupo, search.marca, search.min, search.max, sort, page, isAdmin],
     queryFn: () =>
       fetchProductos({
         q: search.q,
         cat: search.cat,
         grupo: search.grupo,
+        marca: search.marca,
         min: search.min,
         max: search.max,
         sort,
@@ -103,7 +107,7 @@ function Catalog() {
     navigate({ search: {} });
   }
 
-  const hasFilters = !!(search.q || search.cat || search.grupo || search.min || search.max || search.sort);
+  const hasFilters = !!(search.q || search.cat || search.grupo || search.marca || search.min || search.max || search.sort);
 
   return (
     <Layout>
@@ -215,7 +219,7 @@ function Catalog() {
                   onClick={() => navigate({ search: { ...search, grupo: undefined, page: 1 } })}
                   className={`block w-full text-left py-1 hover:text-primary ${!search.grupo ? "text-primary font-medium" : ""}`}
                 >
-                  Todas
+                  Todos
                 </button>
               </li>
               {(grupos.data ?? []).map((g) => (
@@ -230,6 +234,32 @@ function Catalog() {
               ))}
             </ul>
           </div>
+
+          {((marcas.data && marcas.data.length > 0) || search.marca) && (
+            <div>
+              <h3 className="font-display text-sm mb-3 uppercase tracking-wider text-muted-foreground">Marcas</h3>
+              <ul className="space-y-1 text-sm max-h-64 overflow-y-auto pr-1">
+                <li>
+                  <button
+                    onClick={() => navigate({ search: { ...search, marca: undefined, page: 1 } })}
+                    className={`block w-full text-left py-1 hover:text-primary ${!search.marca ? "text-primary font-medium" : ""}`}
+                  >
+                    Todas
+                  </button>
+                </li>
+                {(marcas.data ?? []).map((m) => (
+                  <li key={m}>
+                    <button
+                      onClick={() => navigate({ search: { ...search, marca: m, page: 1 } })}
+                      className={`block w-full text-left py-1 hover:text-primary ${search.marca === m ? "text-primary font-medium" : ""}`}
+                    >
+                      {m}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           {hasFilters && (
             <button

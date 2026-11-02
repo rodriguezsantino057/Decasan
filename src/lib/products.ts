@@ -8,6 +8,7 @@ export type Producto = {
   descripcion: string | null;
   categoria: string | null;
   grupo: string | null;
+  marca?: string | null;
   sku: string | null;
   precio: number | null;
   stock: number | null;
@@ -17,6 +18,9 @@ export type Producto = {
   precio_oferta?: number | null;
   oferta_hasta?: string | null;
   peso_kg?: number | null;
+  parent_id?: number | null;
+  variante_nombre?: string | null;
+  es_variante_principal?: boolean | null;
 };
 
 export type ProductImageRow = {
@@ -30,7 +34,7 @@ export type ProductImageRow = {
 
 export type SortKey = "relevance" | "price-asc" | "price-desc" | "name-asc";
 
-const SEARCH_FIELDS = ["nombre", "sku", "grupo", "categoria", "descripcion"] as const;
+const SEARCH_FIELDS = ["nombre", "sku", "marca", "grupo", "categoria", "descripcion"] as const;
 
 export function getPrecioEfectivo(p: Pick<Producto, "precio" | "precio_oferta" | "oferta_hasta">): number {
   const base = Number(p.precio ?? 0);
@@ -52,6 +56,7 @@ export async function fetchProductos(opts: {
   q?: string;
   cat?: string;
   grupo?: string;
+  marca?: string;
   min?: number;
   max?: number;
   sort?: SortKey;
@@ -61,11 +66,16 @@ export async function fetchProductos(opts: {
 }): Promise<{ items: Producto[]; count: number }> {
   let query = supabase.from("productos").select("*", { count: "exact" });
   query = query.or("activo.eq.true,activo.is.null");
+  // Ocultar productos que sean variantes hijas (solo mostrar el producto padre o individuales)
+  if (!opts.isAdmin && !opts.q) {
+    query = query.is("parent_id", null);
+  }
   const searchTokens = tokenizeSearch(opts.q);
 
   const normalizedCat = normalizeCategoryName(opts.cat);
   if (normalizedCat) query = query.eq("categoria", normalizedCat);
   if (opts.grupo) query = query.eq("grupo", opts.grupo);
+  if (opts.marca) query = query.eq("marca", opts.marca);
   if (typeof opts.min === "number") query = query.gte("precio", opts.min);
   if (typeof opts.max === "number") query = query.lte("precio", opts.max);
   if (searchTokens.length) {
@@ -198,6 +208,30 @@ export async function fetchProductoImagenes(productoId: number): Promise<Product
   return (data ?? []) as ProductImageRow[];
 }
 
+export async function fetchProductoVariantes(producto: Producto): Promise<Producto[]> {
+  // El ID del padre es producto.parent_id si este producto ya es una variante, o producto.id si es el padre
+  const parentId = producto.parent_id ?? producto.id;
+  
+  // Buscar todas las variantes hijas (parent_id = parentId) y el producto padre (id = parentId)
+  const { data, error } = await supabase
+    .from("productos")
+    .select("*")
+    .or(`id.eq.${parentId},parent_id.eq.${parentId}`)
+    .or("activo.eq.true,activo.is.null")
+    .order("precio", { ascending: true });
+
+  if (error) {
+    console.warn("Error cargando variantes:", error.message);
+    return [];
+  }
+
+  // Si solo devolvió 1 producto (el mismo) sin variantes asociadas, retornamos array vacío
+  const rows = (data ?? []) as Producto[];
+  if (rows.length <= 1) return [];
+
+  return rows;
+}
+
 export async function fetchCategorias(_isAdmin?: boolean): Promise<string[]> {
   const { data, error } = await (supabase as any)
     .from("categorias")
@@ -247,6 +281,37 @@ export async function fetchGrupos(isAdmin?: boolean, cat?: string): Promise<stri
   let groups = [...new Set(allGrupos.filter(Boolean))];
   groups = groups.filter((g) => !/^\d+$/.test(g.trim()));
   return groups.sort((a, b) =>
+    a.localeCompare(b, "es", { sensitivity: "base" })
+  );
+}
+
+export async function fetchMarcas(isAdmin?: boolean, cat?: string): Promise<string[]> {
+  const allMarcas: string[] = [];
+  let from = 0;
+  const pageSize = 1000;
+  while (true) {
+    let q = supabase
+      .from("productos")
+      .select("marca")
+      .not("marca", "is", null)
+      .not("marca", "eq", "");
+    q = q.or("activo.eq.true,activo.is.null");
+    if (cat) q = q.eq("categoria", normalizeCategoryName(cat) as string);
+
+    const { data, error } = await q
+      .order("marca")
+      .range(from, from + pageSize - 1);
+    if (error) {
+      // Si la columna marca todavía no existe en supabase o falla silenciosamente, retornamos vacío
+      console.warn("fetchMarcas error:", error.message);
+      return [];
+    }
+    allMarcas.push(...(data ?? []).map((p: any) => p.marca));
+    if (!data || data.length < pageSize) break;
+    from += pageSize;
+  }
+  let marcas = [...new Set(allMarcas.filter(Boolean))];
+  return marcas.sort((a, b) =>
     a.localeCompare(b, "es", { sensitivity: "base" })
   );
 }

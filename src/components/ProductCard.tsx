@@ -35,9 +35,10 @@ export function ProductCard({ p }: { p: Producto }) {
         )}
       </div>
       <div className="p-3 flex-1 flex flex-col gap-1">
-        <div className="text-[10px] uppercase tracking-wider text-muted-foreground">
-          {p.categoria}
-          {p.grupo ? ` · ${p.grupo}` : ""}
+        <div className="text-[10px] uppercase tracking-wider text-muted-foreground flex items-center gap-1.5 flex-wrap">
+          {p.marca && <span className="font-bold text-foreground bg-accent px-1 py-0.5 rounded text-[9px]">{p.marca}</span>}
+          <span>{p.categoria}</span>
+          {p.grupo ? <span>· {p.grupo}</span> : null}
         </div>
         <div className="font-medium text-sm leading-snug line-clamp-2 group-hover:text-primary">
           {p.nombre}

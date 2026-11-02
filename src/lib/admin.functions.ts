@@ -150,6 +150,7 @@ export const adminListProductos = createServerFn({ method: "GET" })
     page: z.number().int().min(1).max(500).optional(),
     cat: z.string().max(100).optional().nullable(),
     grupo: z.string().max(100).optional().nullable(),
+    marca: z.string().max(100).optional().nullable(),
     activo: z.enum(["all", "yes", "no"]).optional(),
     conNumeros: z.boolean().optional(),
     sortBy: z.enum(["id", "nombre", "precio", "stock", "erp_updated_at"]).optional(),
@@ -165,6 +166,7 @@ export const adminListProductos = createServerFn({ method: "GET" })
     const applyFilters = (query: any) => {
       if (data.cat) query = query.eq("categoria", data.cat);
       if (data.grupo) query = query.eq("grupo", data.grupo);
+      if (data.marca) query = query.eq("marca", data.marca);
       if (data.activo === "yes") query = query.eq("activo", true);
       if (data.activo === "no") query = query.eq("activo", false);
       if (data.conNumeros) query = query.or("categoria.match.[0-9],grupo.match.[0-9]");
@@ -180,7 +182,7 @@ export const adminListProductos = createServerFn({ method: "GET" })
         .select("*", { count: "exact" })
         .order(sortBy, { ascending: sortDir === "asc", nullsFirst: false });
       if (sortBy !== "id") searchQuery = searchQuery.order("id", { ascending: false });
-      searchQuery = searchQuery.or(`nombre.ilike.%${term}%,sku.ilike.%${term}%,codigo_fabricante.ilike.%${term}%`);
+      searchQuery = searchQuery.or(`nombre.ilike.%${term}%,sku.ilike.%${term}%,marca.ilike.%${term}%,codigo_fabricante.ilike.%${term}%`);
       searchQuery = applyFilters(searchQuery);
       searchQuery = searchQuery.limit(2000);
       const { data: rows, count, error } = await searchQuery;
@@ -216,6 +218,7 @@ const productoSchema = z.object({
   descripcion: z.string().max(5000).optional().nullable(),
   categoria: z.string().max(100).optional().nullable().transform(normalizeCategoryName),
   grupo: z.string().max(100).optional().nullable(),
+  marca: z.string().max(100).optional().nullable(),
   sku: z.string().max(80).optional().nullable(),
   codigo_fabricante: z.string().max(120).optional().nullable(),
   precio_vta_sin_iva: z.number().nonnegative().nullable().optional(),
@@ -326,6 +329,7 @@ export const adminFindProductoByBarcode = createServerFn({ method: "POST" })
 const bulkSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("set_categoria"), ids: z.array(z.number().int()).min(1).max(500), categoria: z.string().max(100).nullable().transform(normalizeCategoryName) }),
   z.object({ action: z.literal("set_grupo"), ids: z.array(z.number().int()).min(1).max(500), grupo: z.string().max(100).nullable() }),
+  z.object({ action: z.literal("set_marca"), ids: z.array(z.number().int()).min(1).max(500), marca: z.string().max(100).nullable() }),
   z.object({ action: z.literal("set_activo"), ids: z.array(z.number().int()).min(1).max(500), activo: z.boolean() }),
   z.object({ action: z.literal("adjust_precio_pct"), ids: z.array(z.number().int()).min(1).max(500), pct: z.number().min(-90).max(500) }),
   z.object({ action: z.literal("set_stock"), ids: z.array(z.number().int()).min(1).max(500), stock: z.number().int().min(0).max(1_000_000) }),
@@ -337,6 +341,21 @@ const bulkSchema = z.discriminatedUnion("action", [
   }),
   z.object({ action: z.literal("delete"), ids: z.array(z.number().int()).min(1).max(500) }),
   z.object({ action: z.literal("delete_photos"), ids: z.array(z.number().int()).min(1).max(500) }),
+  z.object({
+    action: z.literal("group_variants"),
+    ids: z.array(z.number().int()).min(1).max(500),
+    parentId: z.number().int(),
+    parentNombre: z.string().trim().min(1).max(255).optional(),
+    variantes: z.array(z.object({
+      id: z.number().int(),
+      variante_nombre: z.string().trim().min(1).max(100),
+      es_principal: z.boolean().optional(),
+    })),
+  }),
+  z.object({
+    action: z.literal("ungroup_variants"),
+    ids: z.array(z.number().int()).min(1).max(500),
+  }),
 ]);
 
 export const adminBulkProductos = createServerFn({ method: "POST" })
@@ -354,6 +373,11 @@ export const adminBulkProductos = createServerFn({ method: "POST" })
       }
       case "set_grupo": {
         const { error } = await sb.from("productos").update({ grupo: data.grupo }).in("id", data.ids);
+        if (error) throw new Error(error.message);
+        return { ok: true, updated: data.ids.length };
+      }
+      case "set_marca": {
+        const { error } = await sb.from("productos").update({ marca: data.marca }).in("id", data.ids);
         if (error) throw new Error(error.message);
         return { ok: true, updated: data.ids.length };
       }
@@ -404,6 +428,43 @@ export const adminBulkProductos = createServerFn({ method: "POST" })
         if (e1) throw new Error(e1.message);
         const { error: e2 } = await sb.from("product_images").delete().in("producto_id", data.ids);
         if (e2) throw new Error(e2.message);
+        return { ok: true, updated: data.ids.length };
+      }
+      case "group_variants": {
+        // 1. Si se especificó un nuevo nombre genérico para el producto padre, actualizarlo
+        if (data.parentNombre) {
+          const { error: pErr } = await sb.from("productos").update({
+            nombre: data.parentNombre,
+            parent_id: null,
+            variante_nombre: null,
+            es_variante_principal: false,
+          }).eq("id", data.parentId);
+          if (pErr) throw new Error(pErr.message);
+        } else {
+          // Asegurar que el padre tenga parent_id = null
+          await sb.from("productos").update({ parent_id: null }).eq("id", data.parentId);
+        }
+
+        // 2. Para cada variante asignarle su parent_id y su variante_nombre
+        for (const v of data.variantes) {
+          const isParent = v.id === data.parentId;
+          const { error: vErr } = await sb.from("productos").update({
+            parent_id: isParent ? null : data.parentId,
+            variante_nombre: v.variante_nombre,
+            es_variante_principal: !!v.es_principal,
+          }).eq("id", v.id);
+          if (vErr) throw new Error(vErr.message);
+        }
+
+        return { ok: true, updated: data.variantes.length };
+      }
+      case "ungroup_variants": {
+        const { error: ugErr } = await sb.from("productos").update({
+          parent_id: null,
+          variante_nombre: null,
+          es_variante_principal: false,
+        }).in("id", data.ids);
+        if (ugErr) throw new Error(ugErr.message);
         return { ok: true, updated: data.ids.length };
       }
     }
@@ -637,6 +698,7 @@ export const adminExportProductos = createServerFn({ method: "POST" })
     q: z.string().max(100).optional().nullable(),
     cat: z.string().max(100).optional().nullable(),
     grupo: z.string().max(100).optional().nullable(),
+    marca: z.string().max(100).optional().nullable(),
     activo: z.enum(["all", "yes", "no"]).optional(),
     conNumeros: z.boolean().optional(),
     ids: z.array(z.number().int()).optional().nullable(),
@@ -645,7 +707,7 @@ export const adminExportProductos = createServerFn({ method: "POST" })
     await ensureAdmin(context.supabase, context.userId);
     let q = context.supabase
       .from("productos")
-      .select("id, sku, nombre, codigo_fabricante, precio_vta_sin_iva, precio, stock, categoria, grupo, activo, descripcion, precio_oferta, oferta_hasta, image_url, image_webp")
+      .select("id, sku, nombre, codigo_fabricante, precio_vta_sin_iva, precio, stock, categoria, grupo, marca, activo, descripcion, precio_oferta, oferta_hasta, image_url, image_webp")
       .order("id", { ascending: false });
 
     if (data.ids && data.ids.length > 0) {
@@ -653,10 +715,11 @@ export const adminExportProductos = createServerFn({ method: "POST" })
     } else {
       if (data.q) {
         const term = data.q.replace(/[%_,]/g, "\\$&");
-        q = q.or(`nombre.ilike.%${term}%,sku.ilike.%${term}%,codigo_fabricante.ilike.%${term}%`);
+        q = q.or(`nombre.ilike.%${term}%,sku.ilike.%${term}%,marca.ilike.%${term}%,codigo_fabricante.ilike.%${term}%`);
       }
       if (data.cat) q = q.eq("categoria", data.cat);
       if (data.grupo) q = q.eq("grupo", data.grupo);
+      if (data.marca) q = q.eq("marca", data.marca);
       if (data.activo === "yes") q = q.eq("activo", true);
       if (data.activo === "no") q = q.eq("activo", false);
       if (data.conNumeros) q = q.or("categoria.match.[0-9],grupo.match.[0-9]");
@@ -673,6 +736,39 @@ export const adminExportProductos = createServerFn({ method: "POST" })
       from += pageSize;
     }
     return allRows;
+  });
+
+export const adminListMarcas = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d) => z.object({
+    cat: z.string().max(100).optional().nullable(),
+  }).parse(d ?? {}))
+  .handler(async ({ data, context }) => {
+    await ensureAdmin(context.supabase, context.userId);
+    const allMarcas: string[] = [];
+    let from = 0;
+    const pageSize = 1000;
+    while (true) {
+      let q = context.supabase
+        .from("productos")
+        .select("marca")
+        .not("marca", "is", null)
+        .not("marca", "eq", "");
+      if (data.cat) q = q.eq("categoria", data.cat);
+      const { data: rows, error } = await q
+        .order("marca")
+        .range(from, from + pageSize - 1);
+      if (error) {
+        console.warn("adminListMarcas error:", error.message);
+        return [];
+      }
+      allMarcas.push(...(rows ?? []).map((p: any) => p.marca));
+      if (!rows || rows.length < pageSize) break;
+      from += pageSize;
+    }
+    return [...new Set(allMarcas.filter(Boolean))].sort((a, b) =>
+      a.localeCompare(b, "es", { sensitivity: "base" })
+    );
   });
 
 // === PRODUCT IMAGES (galería) ===

@@ -20,7 +20,7 @@ import {
 import { Layout } from "@/components/Layout";
 import { ProductCard } from "@/components/ProductCard";
 import { ProductGallery } from "@/components/ProductGallery";
-import { fetchProducto, fetchProductoImagenes, fetchProductos, getPrecioEfectivo, tieneOferta, type Producto } from "@/lib/products";
+import { fetchProducto, fetchProductoImagenes, fetchProductoVariantes, fetchProductos, getPrecioEfectivo, tieneOferta, type Producto } from "@/lib/products";
 import { formatARS, slugify } from "@/lib/format";
 import { useCart } from "@/lib/cart";
 import { useSession, useIsAdmin } from "@/lib/auth";
@@ -119,6 +119,15 @@ function ProductDetail() {
       }),
   });
 
+  const variantsQuery = useQuery({
+    queryKey: ["product-variants", productId],
+    queryFn: () => (product.data ? fetchProductoVariantes(product.data) : []),
+    enabled: !!product.data,
+  });
+
+  // Variante actualmente seleccionada por el usuario (o el producto principal por defecto)
+  const [selectedVariantId, setSelectedVariantId] = useState<number | null>(null);
+
   if (product.isLoading || userLoading || isAdminLoading) {
     return (
       <Layout>
@@ -136,7 +145,11 @@ function ProductDetail() {
   }
 
   if (!product.data) throw notFound();
-  const p = product.data;
+  
+  // Lista de todas las variantes vinculadas
+  const allVariants = variantsQuery.data ?? [];
+  const activeProduct = (selectedVariantId ? allVariants.find((v) => v.id === selectedVariantId) : null) ?? product.data;
+  const p = activeProduct;
   
   // Si no es admin y el producto es inactivo, forzamos 404
   if (!isAdmin && p.activo === false) {
@@ -202,6 +215,12 @@ function ProductDetail() {
               <Link to="/productos" search={{ cat: p.categoria, grupo: p.grupo } as never} className="hover:text-primary">{p.grupo}</Link>
             </>
           )}
+          {p.marca && (
+            <>
+              <ChevronRight className="size-3" />
+              <Link to="/productos" search={{ marca: p.marca } as never} className="hover:text-primary font-medium">{p.marca}</Link>
+            </>
+          )}
           <ChevronRight className="size-3" />
           <span className="text-foreground font-medium truncate">{p.nombre}</span>
         </div>
@@ -249,14 +268,25 @@ function ProductDetail() {
 
           {/* Info */}
           <div className="lg:sticky lg:top-24 lg:self-start">
-            <div className="text-[11px] uppercase tracking-[0.3em] text-primary mb-3 font-semibold">
-              {p.categoria ?? "Producto"}
-              {p.grupo ? ` · ${p.grupo}` : ""}
+            <div className="text-[11px] uppercase tracking-[0.3em] text-primary mb-3 font-semibold flex items-center gap-2 flex-wrap">
+              <span>{p.categoria ?? "Producto"}</span>
+              {p.grupo && <span>· {p.grupo}</span>}
+              {p.marca && (
+                <span className="bg-primary/10 text-primary border border-primary/20 px-2 py-0.5 rounded text-[10px] font-bold tracking-wider">
+                  {p.marca}
+                </span>
+              )}
             </div>
             <h1 className="font-display text-3xl md:text-4xl leading-[1.05]">{p.nombre}</h1>
 
             <div className="flex items-center gap-3 mt-4 text-xs text-muted-foreground">
               <span>SKU: {p.sku ?? "—"}</span>
+              {p.marca && (
+                <>
+                  <span className="size-1 rounded-full bg-border" />
+                  <span>Marca: <strong className="text-foreground">{p.marca}</strong></span>
+                </>
+              )}
               <span className="size-1 rounded-full bg-border" />
               <span>50 años de experiencia</span>
             </div>
@@ -283,6 +313,45 @@ function ProductDetail() {
                 <Truck className="size-3.5" /> Envío gratis a todo el país en compras superiores a $200.000
               </div>
             </div>
+
+            {/* Selector de Medidas / Variantes interactivas */}
+            {allVariants.length > 0 && (
+              <div className="mt-6 pt-5 border-t border-border">
+                <div className="flex items-center justify-between mb-2.5">
+                  <span className="text-xs font-bold uppercase tracking-wider text-foreground">
+                    Seleccionar Medida / Opción:
+                  </span>
+                  {p.variante_nombre && (
+                    <span className="text-xs font-semibold text-primary">
+                      {p.variante_nombre}
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {allVariants.map((v) => {
+                    const isSelected = v.id === p.id;
+                    const hasStock = (v.stock ?? 0) > 0;
+                    return (
+                      <button
+                        key={v.id}
+                        type="button"
+                        onClick={() => setSelectedVariantId(v.id)}
+                        className={`px-3.5 py-2 text-xs font-bold border transition-all rounded-sm flex items-center gap-1.5 ${
+                          isSelected
+                            ? "border-primary bg-primary text-primary-foreground shadow-sm scale-105"
+                            : hasStock
+                            ? "border-border bg-surface hover:border-primary/60 text-foreground"
+                            : "border-border/50 bg-muted/30 text-muted-foreground line-through opacity-60"
+                        }`}
+                      >
+                        <span>{v.variante_nombre || v.nombre}</span>
+                        {isSelected && <Check className="size-3" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {/* Quantity + CTA */}
             <div className="mt-8 flex items-stretch gap-3">

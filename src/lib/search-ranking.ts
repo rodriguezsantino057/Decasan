@@ -23,6 +23,7 @@ export type SearchableProduct = {
   grupo?: string | null;
   categoria?: string | null;
   descripcion?: string | null;
+  marca?: string | null;
 };
 
 /**
@@ -33,6 +34,7 @@ export type SearchableProduct = {
 export function scoreProductSearch(product: SearchableProduct, tokens: string[]) {
   const name = normalizeSearch(product.nombre);
   const sku = normalizeSearch(product.sku);
+  const brand = normalizeSearch(product.marca);
   const group = normalizeSearch(product.grupo);
   const category = normalizeSearch(product.categoria);
   const description = normalizeSearch(product.descripcion);
@@ -50,6 +52,8 @@ export function scoreProductSearch(product: SearchableProduct, tokens: string[])
     if (name.includes(token)) tokenScore = Math.max(tokenScore, 700);
     if (sku === token) tokenScore = Math.max(tokenScore, 650);
     if (sku.includes(token)) tokenScore = Math.max(tokenScore, 500);
+    if (brand === token) tokenScore = Math.max(tokenScore, 450);
+    if (brand.includes(token)) tokenScore = Math.max(tokenScore, 350);
     if (group.includes(token)) tokenScore = Math.max(tokenScore, 280);
     if (category.includes(token)) tokenScore = Math.max(tokenScore, 220);
     if (description.includes(token)) tokenScore = Math.max(tokenScore, 60);
