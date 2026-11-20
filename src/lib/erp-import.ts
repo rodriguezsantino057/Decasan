@@ -1,3 +1,5 @@
+import { ensureProductClassified } from "./product-classifier";
+
 export type ErpImportRow = {
   sku: string;
   nombre: string;
@@ -131,12 +133,19 @@ export async function parseErpProductFile(file: File): Promise<ErpImportRow[]> {
       precio,
     };
 
-    if (hasField(row, FIELD_ALIASES.categoria)) {
-      parsedRow.categoria = String(getValue(row, FIELD_ALIASES.categoria) ?? "").trim() || null;
-    }
-    if (hasField(row, FIELD_ALIASES.grupo)) {
-      parsedRow.grupo = String(getValue(row, FIELD_ALIASES.grupo) ?? "").trim() || null;
-    }
+    const rawCategoria = hasField(row, FIELD_ALIASES.categoria)
+      ? String(getValue(row, FIELD_ALIASES.categoria) ?? "").trim() || null
+      : null;
+    const rawGrupo = hasField(row, FIELD_ALIASES.grupo)
+      ? String(getValue(row, FIELD_ALIASES.grupo) ?? "").trim() || null
+      : null;
+    const classified = ensureProductClassified({
+      nombre,
+      categoria: rawCategoria,
+      grupo: rawGrupo,
+    });
+    parsedRow.categoria = classified.categoria;
+    parsedRow.grupo = classified.grupo;
     if (hasField(row, FIELD_ALIASES.stock)) {
       parsedRow.stock = parseNumber(getValue(row, FIELD_ALIASES.stock));
     }

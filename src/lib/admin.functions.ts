@@ -3,6 +3,7 @@ import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { normalizeCategoryName, uniqueSortedCategories } from "@/lib/categories";
+import { ensureProductClassified, needsClassification } from "@/lib/product-classifier";
 import { scoreProductSearch, tokenizeSearch } from "@/lib/search-ranking";
 import type { Transportista } from "@/lib/shipping.functions";
 
@@ -143,6 +144,89 @@ export const adminUpdateShippingOption = createServerFn({ method: "POST" })
     return { ok: true };
   });
 
+let isAutoHealing = false;
+let lastAutoHealAt = 0;
+
+async function autoHealUnclassifiedProducts(client: any) {
+  const now = Date.now();
+  if (isAutoHealing || now - lastAutoHealAt < 30_000) return;
+  isAutoHealing = true;
+  lastAutoHealAt = now;
+
+  try {
+    const db = process.env.SUPABASE_SERVICE_ROLE_KEY ? supabaseAdmin : client;
+    const { data: pending, error } = await db
+      .from("productos")
+      .select("id, nombre, categoria, grupo")
+      .or("categoria.is.null,categoria.eq.,grupo.is.null,grupo.eq.,categoria.match.[0-9],grupo.match.[0-9]")
+      .limit(200);
+
+    if (error || !pending?.length) return;
+
+    const updates = pending
+      .filter((p: any) => needsClassification(p.categoria) || needsClassification(p.grupo))
+      .map((p: any) => {
+        const classified = ensureProductClassified(p);
+        return {
+          id: p.id,
+          categoria: classified.categoria,
+          grupo: classified.grupo,
+        };
+      });
+
+    const chunkSize = 20;
+    for (let i = 0; i < updates.length; i += chunkSize) {
+      const chunk = updates.slice(i, i + chunkSize);
+      await Promise.all(
+        chunk.map((u: any) =>
+          db
+            .from("productos")
+            .update({ categoria: u.categoria, grupo: u.grupo })
+            .eq("id", u.id),
+        ),
+      );
+    }
+  } catch (err) {
+    console.warn("[admin] autoHealUnclassifiedProducts error:", err);
+  } finally {
+    isAutoHealing = false;
+  }
+}
+
+function healAndPersistPageRows(client: any, rows: any[]): any[] {
+  const toPersist: Array<{ id: number; categoria: string; grupo: string }> = [];
+  const healed = rows.map((p) => {
+    if (!needsClassification(p.categoria) && !needsClassification(p.grupo)) {
+      return p;
+    }
+    const classified = ensureProductClassified(p);
+    toPersist.push({
+      id: p.id,
+      categoria: classified.categoria,
+      grupo: classified.grupo,
+    });
+    return {
+      ...p,
+      categoria: classified.categoria,
+      grupo: classified.grupo,
+    };
+  });
+
+  if (toPersist.length > 0) {
+    const db = process.env.SUPABASE_SERVICE_ROLE_KEY ? supabaseAdmin : client;
+    void Promise.all(
+      toPersist.map((u) =>
+        db
+          .from("productos")
+          .update({ categoria: u.categoria, grupo: u.grupo })
+          .eq("id", u.id),
+      ),
+    ).catch((err) => console.warn("[admin] healAndPersistPageRows error:", err));
+  }
+
+  return healed;
+}
+
 export const adminListProductos = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d) => z.object({
@@ -158,6 +242,8 @@ export const adminListProductos = createServerFn({ method: "GET" })
   }).parse(d ?? {}))
   .handler(async ({ data, context }) => {
     await ensureAdmin(context.supabase, context.userId);
+    void autoHealUnclassifiedProducts(context.supabase);
+
     const page = data.page ?? 1;
     const pageSize = 30;
     const sortBy = data.sortBy ?? "id";
@@ -192,8 +278,12 @@ export const adminListProductos = createServerFn({ method: "GET" })
         .map((p) => ({ p, score: scoreProductSearch(p, tokens) }))
         .sort((a, b) => b.score - a.score);
       const start = (page - 1) * pageSize;
+      const pageRows = healAndPersistPageRows(
+        context.supabase,
+        ranked.slice(start, start + pageSize).map((r) => r.p),
+      );
       return {
-        rows: ranked.slice(start, start + pageSize).map((r) => r.p),
+        rows: pageRows,
         count: count ?? ranked.length,
         page,
         pageSize,
@@ -209,7 +299,12 @@ export const adminListProductos = createServerFn({ method: "GET" })
     q = q.range((page - 1) * pageSize, page * pageSize - 1);
     const { data: rows, count, error } = await q;
     if (error) throw new Error(error.message);
-    return { rows: rows ?? [], count: count ?? 0, page, pageSize };
+    return {
+      rows: healAndPersistPageRows(context.supabase, rows ?? []),
+      count: count ?? 0,
+      page,
+      pageSize,
+    };
   });
 
 const productoSchema = z.object({
@@ -238,12 +333,22 @@ export const adminUpsertProducto = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     await ensureAdmin(context.supabase, context.userId);
     const { id, ...rest } = data;
+    const classified = ensureProductClassified({
+      nombre: rest.nombre,
+      categoria: rest.categoria,
+      grupo: rest.grupo,
+    });
+    const payload = {
+      ...rest,
+      categoria: classified.categoria,
+      grupo: classified.grupo,
+    };
     if (id) {
-      const { error } = await context.supabase.from("productos").update(rest).eq("id", id);
+      const { error } = await context.supabase.from("productos").update(payload).eq("id", id);
       if (error) throw new Error(error.message);
       return { ok: true, id };
     } else {
-      const { data: inserted, error } = await context.supabase.from("productos").insert(rest).select("id").single();
+      const { data: inserted, error } = await context.supabase.from("productos").insert(payload).select("id").single();
       if (error) throw new Error(error.message);
       return { ok: true, id: inserted?.id as number };
     }
@@ -522,7 +627,7 @@ export const adminImportProductosErp = createServerFn({ method: "POST" })
 
     for (const row of data.rows) {
       const current = bySku.get(row.sku);
-      
+
       const payload: any = {
         sku: row.sku,
         nombre: row.nombre,
@@ -533,8 +638,18 @@ export const adminImportProductosErp = createServerFn({ method: "POST" })
         last_import_id: importId,
       };
 
-      if (row.categoria !== undefined) payload.categoria = row.categoria;
-      if (row.grupo !== undefined) payload.grupo = row.grupo;
+      const rawCategoria = row.categoria !== undefined ? row.categoria : current?.categoria;
+      const rawGrupo = row.grupo !== undefined ? row.grupo : current?.grupo;
+      const shouldClassifyCat = !current || row.categoria !== undefined || needsClassification(current?.categoria);
+      const shouldClassifyGrupo = !current || row.grupo !== undefined || needsClassification(current?.grupo);
+      const classified = ensureProductClassified({
+        nombre: row.nombre,
+        categoria: rawCategoria,
+        grupo: rawGrupo,
+      });
+
+      if (shouldClassifyCat) payload.categoria = classified.categoria;
+      if (shouldClassifyGrupo) payload.grupo = classified.grupo;
       if (row.stock !== undefined && row.stock !== null) payload.stock = row.stock;
       if (row.descripcion !== undefined) payload.descripcion = row.descripcion;
       if (row.activo !== undefined && row.activo !== null) payload.activo = row.activo;
@@ -556,9 +671,9 @@ export const adminImportProductosErp = createServerFn({ method: "POST" })
         if (String(current.codigo_fabricante ?? "") !== String(row.codigo_fabricante ?? "")) hasChanges = true;
         if (!sameNumber(current.precio_vta_sin_iva, row.precio_vta_sin_iva)) hasChanges = true;
         if (!sameNumber(current.precio, row.precio)) hasChanges = true;
-        
-        if (row.categoria !== undefined && String(current.categoria ?? "") !== String(row.categoria ?? "")) hasChanges = true;
-        if (row.grupo !== undefined && String(current.grupo ?? "") !== String(row.grupo ?? "")) hasChanges = true;
+
+        if (payload.categoria !== undefined && String(current.categoria ?? "") !== String(payload.categoria ?? "")) hasChanges = true;
+        if (payload.grupo !== undefined && String(current.grupo ?? "") !== String(payload.grupo ?? "")) hasChanges = true;
         if (row.stock !== undefined && row.stock !== null && Number(current.stock ?? 0) !== Number(row.stock ?? 0)) hasChanges = true;
         if (row.descripcion !== undefined && String(current.descripcion ?? "") !== String(row.descripcion ?? "")) hasChanges = true;
         if (row.activo !== undefined && row.activo !== null && Boolean(current.activo) !== Boolean(row.activo)) hasChanges = true;
@@ -629,8 +744,20 @@ export const adminPreviewImportProductosErp = createServerFn({ method: "POST" })
 
     for (const row of data.rows) {
       const current = bySku.get(row.sku);
+      const rawCategoria = row.categoria !== undefined ? row.categoria : current?.categoria;
+      const rawGrupo = row.grupo !== undefined ? row.grupo : current?.grupo;
+      const classified = ensureProductClassified({
+        nombre: row.nombre,
+        categoria: rawCategoria,
+        grupo: rawGrupo,
+      });
+
       if (!current) {
-        created.push(row);
+        created.push({
+          ...row,
+          categoria: classified.categoria,
+          grupo: classified.grupo,
+        });
         continue;
       }
       const changes = [
@@ -640,11 +767,11 @@ export const adminPreviewImportProductosErp = createServerFn({ method: "POST" })
         { field: "precio", before: current.precio, after: row.precio, same: sameNumber(current.precio, row.precio) },
       ];
 
-      if (row.categoria !== undefined) {
-        changes.push({ field: "categoria", before: current.categoria, after: row.categoria, same: String(current.categoria ?? "") === String(row.categoria ?? "") });
+      if (row.categoria !== undefined || needsClassification(current.categoria)) {
+        changes.push({ field: "categoria", before: current.categoria, after: classified.categoria, same: String(current.categoria ?? "") === String(classified.categoria ?? "") });
       }
-      if (row.grupo !== undefined) {
-        changes.push({ field: "grupo", before: current.grupo, after: row.grupo, same: String(current.grupo ?? "") === String(row.grupo ?? "") });
+      if (row.grupo !== undefined || needsClassification(current.grupo)) {
+        changes.push({ field: "grupo", before: current.grupo, after: classified.grupo, same: String(current.grupo ?? "") === String(classified.grupo ?? "") });
       }
       if (row.stock !== undefined && row.stock !== null) {
         changes.push({ field: "stock", before: current.stock, after: row.stock, same: Number(current.stock ?? 0) === Number(row.stock ?? 0) });

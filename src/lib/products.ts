@@ -1,5 +1,6 @@
 import { supabase } from "@/integrations/supabase/client";
 import { isNumericCategory, normalizeCategoryName, uniqueSortedCategories } from "@/lib/categories";
+import { ensureProductClassified, needsClassification } from "@/lib/product-classifier";
 import { normalizeSearch, scoreProductSearch, tokenizeSearch } from "@/lib/search-ranking";
 
 export type Producto = {
@@ -95,6 +96,31 @@ export async function fetchProductos(opts: {
   if (error) throw error;
   const rows = (data ?? []) as Producto[];
 
+  const unclassifiedRows: Array<{ id: number; categoria: string; grupo: string }> = [];
+  for (const row of rows) {
+    if (needsClassification(row.categoria) || needsClassification(row.grupo)) {
+      const classified = ensureProductClassified(row);
+      row.categoria = classified.categoria;
+      row.grupo = classified.grupo;
+      unclassifiedRows.push({
+        id: row.id,
+        categoria: classified.categoria,
+        grupo: classified.grupo,
+      });
+    }
+  }
+
+  if (opts.isAdmin && unclassifiedRows.length > 0) {
+    void Promise.all(
+      unclassifiedRows.slice(0, 50).map((u) =>
+        supabase
+          .from("productos")
+          .update({ categoria: u.categoria, grupo: u.grupo })
+          .eq("id", u.id),
+      ),
+    ).catch(() => {});
+  }
+
   // Fallback: para productos sin portada, traer la primera imagen de la galería
   const withoutCover = rows.filter((r) => !r.image_url).map((r) => r.id);
   if (withoutCover.length > 0) {
@@ -178,6 +204,12 @@ export async function fetchProducto(id: number, isAdmin?: boolean): Promise<Prod
   const { data, error } = await query.maybeSingle();
   if (error) throw error;
   if (!data) return null;
+
+  if (needsClassification(data.categoria) || needsClassification(data.grupo)) {
+    const classified = ensureProductClassified(data);
+    data.categoria = classified.categoria;
+    data.grupo = classified.grupo;
+  }
 
   // Fallback: si no tiene portada, traer la primera imagen de la galería
   if (!data.image_url) {
