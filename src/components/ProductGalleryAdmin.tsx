@@ -11,11 +11,11 @@ import { ProductImage } from "./ProductImage";
 import { ImageCropper } from "./ImageCropper";
 import { uploadProductImage, fileToDataUrl } from "@/lib/image-upload";
 
-type Props = { productoId: number };
+type Props = { productoId: number; onDeactivated?: () => void };
 
 type Row = { id: string; url: string | null; url_webp: string | null; alt: string | null; orden: number };
 
-export function ProductGalleryAdmin({ productoId }: Props) {
+export function ProductGalleryAdmin({ productoId, onDeactivated }: Props) {
   const qc = useQueryClient();
   const list = useServerFn(adminListProductImages);
   const add = useServerFn(adminAddProductImage);
@@ -98,6 +98,7 @@ export function ProductGalleryAdmin({ productoId }: Props) {
 
       setQueue((q) => q.slice(1));
       qc.invalidateQueries({ queryKey: ["product-images", productoId] });
+      qc.invalidateQueries({ queryKey: ["admin-productos"] });
     } catch (e: any) {
       toast.error(e?.message ?? "Error al subir");
     } finally {
@@ -108,9 +109,14 @@ export function ProductGalleryAdmin({ productoId }: Props) {
   async function onDelete(id: string) {
     if (!confirm("¿Eliminar esta imagen?")) return;
     try {
-      await remove({ data: { id } });
+      const res = await remove({ data: { id } });
       toast.success("Eliminada");
       qc.invalidateQueries({ queryKey: ["product-images", productoId] });
+      qc.invalidateQueries({ queryKey: ["admin-productos"] });
+      if ((res as any)?.deactivated) {
+        toast.warning("El producto quedó sin imágenes y se pasó a estado Inactivo automáticamente.");
+        onDeactivated?.();
+      }
     } catch (e: any) {
       toast.error(e?.message ?? "Error");
     }

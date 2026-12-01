@@ -17,7 +17,7 @@ interface ImageCandidate {
 interface BarcodeScannerModalProps {
   onClose: () => void;
   onFindProduct: (code: string) => Promise<{ matches: any[] }>;
-  onToggleActivo: (p: any) => Promise<void>;
+  onToggleActivo: (p: any) => Promise<boolean | void>;
   onEditProduct?: (p: any) => void;
   onSearchImages?: (productoId: number, customQuery?: string) => Promise<{ ok: boolean; images: ImageCandidate[]; query?: string; message?: string }>;
   onAssignImage?: (productoId: number, selectedImageUrl: string, additionalImages?: string[]) => Promise<{ ok: boolean; imageUrl?: string; message?: string }>;
@@ -360,7 +360,8 @@ export function BarcodeScannerModal({
 
   async function handleToggle(p: any) {
     try {
-      await onToggleActivo(p);
+      const ok = await onToggleActivo(p);
+      if (ok === false) return;
       setFoundProducts((prev) =>
         prev.map((item) => (item.id === p.id ? { ...item, activo: !item.activo } : item))
       );

@@ -8,7 +8,7 @@ import {
   adminListProductos, adminUpsertProducto, adminDeleteProducto, adminToggleProductoActivo,
   adminListCategorias, adminListGrupos, adminListMarcas, adminBulkProductos,
   adminExportProductos, adminUpsertGroupWeight, adminFindProductoByBarcode,
-  adminSearchProductImages, adminAssignProductImage
+  adminSearchProductImages, adminAssignProductImage, adminListProductImages
 } from "@/lib/admin.functions";
 import { getGroupWeights } from "@/lib/shipping.functions";
 import { formatARS } from "@/lib/format";
@@ -32,7 +32,7 @@ type SortDir = "asc" | "desc";
 const empty: ProductoForm = {
   nombre: "", descripcion: "", categoria: "", grupo: "", marca: "", sku: "", precio: 0, stock: 0,
   codigo_fabricante: "", precio_vta_sin_iva: null,
-  image_url: "", image_webp: "", activo: true, precio_oferta: null, oferta_hasta: null,
+  image_url: "", image_webp: "", activo: false, precio_oferta: null, oferta_hasta: null,
   peso_kg: null,
 };
 
@@ -210,14 +210,16 @@ function AdminProductos() {
     qc.invalidateQueries({ queryKey: ["admin-marcas"] });
   }
 
-  async function toggleEstado(p: any) {
+  async function toggleEstado(p: any): Promise<boolean> {
     const next = p.activo === false;
     try {
       await toggleActivo({ data: { id: p.id, activo: next } });
       toast.success(next ? "Producto activado" : "Producto desactivado");
       qc.invalidateQueries({ queryKey: ["admin-productos"] });
+      return true;
     } catch (e: any) {
       toast.error(e?.message ?? "Error al cambiar el estado");
+      return false;
     }
   }
 
@@ -226,7 +228,16 @@ function AdminProductos() {
     if (!ids.length) return;
     try {
       const res = await bulk({ data: { ...payload, ids } });
-      toast.success(`${(res as any)?.updated ?? ids.length} productos actualizados`);
+      const updatedCount = (res as any)?.updated ?? ids.length;
+      const skippedWithoutImage = Number((res as any)?.skippedWithoutImage ?? 0);
+      if ((res as any)?.deactivated) {
+        toast.warning("Se borraron las fotos y los productos pasaron a estado Inactivo porque no pueden estar activos sin imagen.");
+      } else if (skippedWithoutImage > 0) {
+        toast.success(`${updatedCount} producto(s) activado(s).`);
+        toast.warning(`${skippedWithoutImage} producto(s) no se activaron porque no tienen imagen cargada.`);
+      } else {
+        toast.success(`${updatedCount} productos actualizados`);
+      }
       setBulkOpen(null);
       qc.invalidateQueries({ queryKey: ["admin-productos"] });
       qc.invalidateQueries({ queryKey: ["admin-categorias"] });
@@ -553,9 +564,7 @@ function AdminProductos() {
             const res = await findByBarcode({ data: { code } });
             return res;
           }}
-          onToggleActivo={async (p) => {
-            await toggleEstado(p);
-          }}
+          onToggleActivo={async (p) => toggleEstado(p)}
           onSearchImages={async (productoId, customQuery) => {
             const res = await searchImages({ data: { productoId, customQuery } });
             return res;
@@ -563,6 +572,7 @@ function AdminProductos() {
           onAssignImage={async (productoId, selectedImageUrl, additionalImages) => {
             const res = await assignImage({ data: { productoId, selectedImageUrl, additionalImages } });
             if (res.ok) {
+              qc.invalidateQueries({ queryKey: ["admin-productos"] });
               qc.invalidateQueries({ queryKey: ["admin", "productos"] });
             }
             return res;
@@ -893,9 +903,17 @@ function BulkDialog({ kind, count, selectedProducts, categorias, grupos, marcas,
           </label>
         )}
         {kind === "activo" && (
-          <div className="mb-4 grid grid-cols-2 gap-2">
-            <button type="button" onClick={() => setActivo(true)} className={`border px-3 py-2 text-sm ${activo ? "border-success bg-success/10 text-success" : "border-border"}`}>Activar</button>
-            <button type="button" onClick={() => setActivo(false)} className={`border px-3 py-2 text-sm ${!activo ? "border-foreground bg-muted" : "border-border"}`}>Desactivar</button>
+          <div className="mb-4 space-y-2">
+            <div className="grid grid-cols-2 gap-2">
+              <button type="button" onClick={() => setActivo(true)} className={`border px-3 py-2 text-sm ${activo ? "border-success bg-success/10 text-success" : "border-border"}`}>Activar</button>
+              <button type="button" onClick={() => setActivo(false)} className={`border px-3 py-2 text-sm ${!activo ? "border-foreground bg-muted" : "border-border"}`}>Desactivar</button>
+            </div>
+            {activo && selectedProducts.some((p) => !p.image_url?.trim() && !p.image_webp?.trim()) && (
+              <div className="p-2.5 border border-amber-300 bg-amber-50 text-amber-900 text-xs flex items-start gap-2">
+                <AlertTriangle className="size-4 shrink-0 text-amber-600 mt-0.5" />
+                <span>Los productos sin imagen cargada no serán activados.</span>
+              </div>
+            )}
           </div>
         )}
         {kind === "precio" && (
@@ -964,23 +982,85 @@ function ProductoModal({ value, categorias, grupos, marcas, onClose, onSave }: {
   value: ProductoForm; categorias: string[]; grupos: string[]; marcas: string[];
   onClose: () => void; onSave: (v: ProductoForm) => Promise<void>;
 }) {
+  const listImages = useServerFn(adminListProductImages);
   const [v, setV] = useState(value);
   const [busy, setBusy] = useState(false);
   const [tab, setTab] = useState<"info" | "galeria" | "oferta">("info");
+  const [showNoImageAlert, setShowNoImageAlert] = useState(false);
+
+  const { data: galleryImages } = useQuery({
+    queryKey: ["product-images", v.id],
+    queryFn: () => listImages({ data: { producto_id: v.id! } }),
+    enabled: Boolean(v.id),
+  });
+
+  const hasImage = Boolean(
+    v.image_url?.trim() ||
+    v.image_webp?.trim() ||
+    (galleryImages && galleryImages.some((img: any) => img.url?.trim() || img.url_webp?.trim())),
+  );
+
+  useEffect(() => {
+    if (hasImage && showNoImageAlert) {
+      setShowNoImageAlert(false);
+    }
+  }, [hasImage, showNoImageAlert]);
 
   return (
     <div className="fixed inset-0 z-50 bg-black/50 grid place-items-end sm:place-items-center p-2 sm:p-4 overflow-auto" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <form
-        onSubmit={async (e) => { e.preventDefault(); setBusy(true); try { await onSave(v); } finally { setBusy(false); } }}
+        onSubmit={async (e) => {
+          e.preventDefault();
+          if (v.activo && !hasImage) {
+            setShowNoImageAlert(true);
+            toast.error("No se puede activar un producto sin imagen cargada. Cargá al menos una foto primero.");
+            return;
+          }
+          setBusy(true);
+          try { await onSave(v); } finally { setBusy(false); }
+        }}
         className="bg-background border border-border max-w-3xl w-full max-h-[92vh] overflow-auto p-4 sm:p-6 sm:my-8"
       >
         <div className="flex items-center justify-between mb-1">
           <h2 className="font-display text-xl">{v.id ? "Editar producto" : "Nuevo producto"}</h2>
-          <label className="inline-flex items-center gap-2 text-xs">
-            <input type="checkbox" checked={v.activo} onChange={(e) => setV({ ...v, activo: e.target.checked })} />
+          <label className="inline-flex items-center gap-2 text-xs cursor-pointer">
+            <input
+              type="checkbox"
+              checked={v.activo}
+              onChange={(e) => {
+                const nextActivo = e.target.checked;
+                if (nextActivo && !hasImage) {
+                  setShowNoImageAlert(true);
+                  toast.warning("No se puede activar un producto sin imagen cargada. Cargá al menos una foto en la pestaña Galería.");
+                  return;
+                }
+                setShowNoImageAlert(false);
+                setV({ ...v, activo: nextActivo });
+              }}
+            />
             {v.activo ? "Activo (visible en catálogo)" : "Inactivo (oculto al público)"}
           </label>
         </div>
+
+        {showNoImageAlert && !hasImage && (
+          <div className="mt-3 p-3 border border-amber-300 bg-amber-50 text-amber-950 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="size-4 shrink-0 text-amber-600" />
+              <span>
+                <strong>Falta imagen:</strong> Un producto sin imagen cargada no puede estar en estado Activo.
+              </span>
+            </div>
+            {v.id && (
+              <button
+                type="button"
+                onClick={() => setTab("galeria")}
+                className="shrink-0 px-2.5 py-1 bg-amber-600 text-white font-semibold rounded hover:bg-amber-700"
+              >
+                Ir a Galería
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="flex gap-4 border-b border-border mt-3 mb-4 text-sm">
           {(["info", "galeria", "oferta"] as const).map((t) => (
@@ -1037,7 +1117,10 @@ function ProductoModal({ value, categorias, grupos, marcas, onClose, onSave }: {
 
         {tab === "galeria" && (
           v.id
-            ? <ProductGalleryAdmin productoId={v.id} />
+            ? <ProductGalleryAdmin
+                productoId={v.id}
+                onDeactivated={() => setV((prev) => ({ ...prev, image_url: "", image_webp: "", activo: false }))}
+              />
             : <div className="text-sm text-muted-foreground p-6 border border-dashed border-border text-center">
                 Guardá primero el producto y volvé a esta pestaña para subir imágenes.
               </div>

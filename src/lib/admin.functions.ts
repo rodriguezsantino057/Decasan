@@ -327,6 +327,34 @@ const productoSchema = z.object({
   peso_kg: z.number().nonnegative().nullable().optional(),
 });
 
+const NO_IMAGE_ACTIVE_ERROR = "No se puede activar un producto sin imagen cargada. Cargá al menos una foto primero.";
+
+async function getProductIdsWithImages(sb: any, ids: number[]): Promise<Set<number>> {
+  const uniqueIds = Array.from(new Set(ids.filter((id) => Number.isInteger(id))));
+  if (uniqueIds.length === 0) return new Set();
+
+  const [prodRes, galRes] = await Promise.all([
+    sb.from("productos").select("id, image_url, image_webp").in("id", uniqueIds),
+    sb.from("product_images").select("producto_id, url, url_webp").in("producto_id", uniqueIds),
+  ]);
+
+  if (prodRes.error) throw new Error(prodRes.error.message);
+  if (galRes.error) throw new Error(galRes.error.message);
+
+  const result = new Set<number>();
+  for (const p of prodRes.data ?? []) {
+    if (p.image_url?.trim() || p.image_webp?.trim()) {
+      result.add(p.id);
+    }
+  }
+  for (const g of galRes.data ?? []) {
+    if (g.url?.trim() || g.url_webp?.trim()) {
+      result.add(g.producto_id);
+    }
+  }
+  return result;
+}
+
 export const adminUpsertProducto = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d) => productoSchema.parse(d))
@@ -343,6 +371,17 @@ export const adminUpsertProducto = createServerFn({ method: "POST" })
       categoria: classified.categoria,
       grupo: classified.grupo,
     };
+
+    const hasPayloadImg = Boolean(payload.image_url?.trim() || payload.image_webp?.trim());
+    if (payload.activo === true) {
+      const hasDbImg = id ? (await getProductIdsWithImages(context.supabase, [id])).has(id) : false;
+      if (!hasPayloadImg && !hasDbImg) {
+        throw new Error(NO_IMAGE_ACTIVE_ERROR);
+      }
+    } else if (!id && payload.activo == null && !hasPayloadImg) {
+      payload.activo = false;
+    }
+
     if (id) {
       const { error } = await context.supabase.from("productos").update(payload).eq("id", id);
       if (error) throw new Error(error.message);
@@ -369,6 +408,12 @@ export const adminToggleProductoActivo = createServerFn({ method: "POST" })
   .inputValidator((d) => z.object({ id: z.number().int(), activo: z.boolean() }).parse(d))
   .handler(async ({ data, context }) => {
     await ensureAdmin(context.supabase, context.userId);
+    if (data.activo === true) {
+      const withImages = await getProductIdsWithImages(context.supabase, [data.id]);
+      if (!withImages.has(data.id)) {
+        throw new Error(NO_IMAGE_ACTIVE_ERROR);
+      }
+    }
     const { error } = await context.supabase.from("productos").update({ activo: data.activo }).eq("id", data.id);
     if (error) throw new Error(error.message);
     return { ok: true, id: data.id, activo: data.activo };
@@ -487,9 +532,20 @@ export const adminBulkProductos = createServerFn({ method: "POST" })
         return { ok: true, updated: data.ids.length };
       }
       case "set_activo": {
-        const { error } = await sb.from("productos").update({ activo: data.activo }).in("id", data.ids);
+        if (data.activo === true) {
+          const withImages = await getProductIdsWithImages(sb, data.ids);
+          const eligibleIds = data.ids.filter((id) => withImages.has(id));
+          const skippedWithoutImage = data.ids.length - eligibleIds.length;
+          if (eligibleIds.length === 0) {
+            throw new Error("Ninguno de los productos seleccionados tiene imagen cargada. No se pueden activar productos sin foto.");
+          }
+          const { error } = await sb.from("productos").update({ activo: true }).in("id", eligibleIds);
+          if (error) throw new Error(error.message);
+          return { ok: true, updated: eligibleIds.length, skippedWithoutImage };
+        }
+        const { error } = await sb.from("productos").update({ activo: false }).in("id", data.ids);
         if (error) throw new Error(error.message);
-        return { ok: true, updated: data.ids.length };
+        return { ok: true, updated: data.ids.length, skippedWithoutImage: 0 };
       }
       case "set_stock": {
         const { error } = await sb.from("productos").update({ stock: data.stock }).in("id", data.ids);
@@ -529,11 +585,11 @@ export const adminBulkProductos = createServerFn({ method: "POST" })
         return { ok: true, updated: data.ids.length };
       }
       case "delete_photos": {
-        const { error: e1 } = await sb.from("productos").update({ image_url: null, image_webp: null }).in("id", data.ids);
+        const { error: e1 } = await sb.from("productos").update({ image_url: null, image_webp: null, activo: false }).in("id", data.ids);
         if (e1) throw new Error(e1.message);
         const { error: e2 } = await sb.from("product_images").delete().in("producto_id", data.ids);
         if (e2) throw new Error(e2.message);
-        return { ok: true, updated: data.ids.length };
+        return { ok: true, updated: data.ids.length, deactivated: true };
       }
       case "group_variants": {
         // 1. Si se especificó un nuevo nombre genérico para el producto padre, actualizarlo
@@ -605,12 +661,18 @@ export const adminImportProductosErp = createServerFn({ method: "POST" })
     // Fetch all necessary fields to compare
     const { data: existing, error: readError } = await sb
       .from("productos")
-      .select("id, sku, nombre, codigo_fabricante, precio_vta_sin_iva, precio, categoria, grupo, stock, descripcion, activo, precio_oferta, oferta_hasta")
+      .select("id, sku, nombre, codigo_fabricante, precio_vta_sin_iva, precio, categoria, grupo, stock, descripcion, activo, precio_oferta, oferta_hasta, image_url, image_webp")
       .in("sku", skus);
     if (readError) throw new Error(readError.message);
 
     const bySku = new Map((existing ?? []).map((row: any) => [row.sku, row]));
-    
+    const idsNeedingImageCheck = data.rows
+      .filter((row) => row.activo === true)
+      .map((row) => bySku.get(row.sku))
+      .filter((curr) => curr && !(curr.image_url?.trim() || curr.image_webp?.trim()))
+      .map((curr) => curr.id as number);
+    const existingIdsWithGallery = await getProductIdsWithImages(sb, idsNeedingImageCheck);
+
     let created = 0;
     let updated = 0;
     let unchanged = 0;
@@ -657,14 +719,25 @@ export const adminImportProductosErp = createServerFn({ method: "POST" })
       if (row.oferta_hasta !== undefined) payload.oferta_hasta = row.oferta_hasta;
 
       if (!current) {
-        // Insert
+        // Insert: productos nuevos sin imagen no pueden nacer activos
         inserts.push({
           ...payload,
           stock: row.stock ?? 0,
-          activo: row.activo ?? false,
+          activo: false,
         });
         created++;
       } else {
+        if (payload.activo === true) {
+          const hasImage = Boolean(
+            current.image_url?.trim() ||
+            current.image_webp?.trim() ||
+            existingIdsWithGallery.has(current.id),
+          );
+          if (!hasImage) {
+            payload.activo = false;
+          }
+        }
+
         // Check if anything changed
         let hasChanges = false;
         if (String(current.nombre ?? "") !== row.nombre) hasChanges = true;
@@ -676,7 +749,7 @@ export const adminImportProductosErp = createServerFn({ method: "POST" })
         if (payload.grupo !== undefined && String(current.grupo ?? "") !== String(payload.grupo ?? "")) hasChanges = true;
         if (row.stock !== undefined && row.stock !== null && Number(current.stock ?? 0) !== Number(row.stock ?? 0)) hasChanges = true;
         if (row.descripcion !== undefined && String(current.descripcion ?? "") !== String(row.descripcion ?? "")) hasChanges = true;
-        if (row.activo !== undefined && row.activo !== null && Boolean(current.activo) !== Boolean(row.activo)) hasChanges = true;
+        if (payload.activo !== undefined && payload.activo !== null && Boolean(current.activo) !== Boolean(payload.activo)) hasChanges = true;
         if (row.precio_oferta !== undefined && !sameNumber(current.precio_oferta, row.precio_oferta)) hasChanges = true;
         if (row.oferta_hasta !== undefined && String(current.oferta_hasta ?? "") !== String(row.oferta_hasta ?? "")) hasChanges = true;
 
@@ -980,10 +1053,10 @@ export const adminDeleteProductImage = createServerFn({ method: "POST" })
   .inputValidator((d) => z.object({ id: z.string().uuid() }).parse(d))
   .handler(async ({ data, context }) => {
     await ensureAdmin(context.supabase, context.userId);
-    // Leer la fila para conocer los archivos del bucket asociados.
+    // Leer la fila para conocer el producto y los archivos del bucket asociados.
     const { data: row } = await context.supabase
       .from("product_images")
-      .select("url, url_webp")
+      .select("producto_id, url, url_webp")
       .eq("id", data.id)
       .maybeSingle();
     const keys = [extractStorageKey(row?.url), extractStorageKey(row?.url_webp)].filter(Boolean) as string[];
@@ -993,7 +1066,29 @@ export const adminDeleteProductImage = createServerFn({ method: "POST" })
     }
     const { error } = await context.supabase.from("product_images").delete().eq("id", data.id);
     if (error) throw new Error(error.message);
-    return { ok: true };
+
+    let deactivated = false;
+    if (row?.producto_id) {
+      const { data: remaining, error: remErr } = await context.supabase
+        .from("product_images")
+        .select("id, url, url_webp")
+        .eq("producto_id", row.producto_id);
+      if (remErr) throw new Error(remErr.message);
+
+      const hasAnyImage = (remaining ?? []).some(
+        (img: any) => Boolean(img.url?.trim() || img.url_webp?.trim()),
+      );
+      if (!hasAnyImage) {
+        const { error: deactErr } = await context.supabase
+          .from("productos")
+          .update({ image_url: null, image_webp: null, activo: false })
+          .eq("id", row.producto_id);
+        if (deactErr) throw new Error(deactErr.message);
+        deactivated = true;
+      }
+    }
+
+    return { ok: true, deactivated };
   });
 
 export const adminUpdateProductImage = createServerFn({ method: "POST" })
