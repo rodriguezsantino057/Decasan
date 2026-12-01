@@ -1247,14 +1247,7 @@ export const adminSearchProductImages = createServerFn({ method: "POST" })
       throw new Error(prodErr?.message || "Producto no encontrado.");
     }
 
-    // Si el nombre no incluye explícitamente bremen ni wembley, agregar sugerencia de marca
-    let defaultBrand = "";
-    const lowerName = producto.nombre.toLowerCase();
-    if (!lowerName.includes("bremen") && !lowerName.includes("wembley")) {
-      defaultBrand = "bremen wembley";
-    }
-
-    const query = data.customQuery?.trim() || `${producto.nombre} ${producto.codigo_fabricante || ""} ${defaultBrand} herramientas`.trim();
+    const query = data.customQuery?.trim() || `${producto.nombre || ""} ${producto.codigo_fabricante || ""} herramientas`.trim();
 
     const response = await fetch("https://google.serper.dev/images", {
       method: "POST",
@@ -1277,45 +1270,8 @@ export const adminSearchProductImages = createServerFn({ method: "POST" })
       return { ok: false, images: [], query, message: "No se encontraron imágenes para este producto." };
     }
 
-    // Filtrar válidas
-    let validImages = images.filter((img: any) => img.imageUrl && img.imageUrl.startsWith("http"));
-
-    // Priorizar: Bremen & Wembley (Nivel 1) > Otros oficiales (Nivel 2) > Mercado Libre (Nivel 3) > Resto
-    validImages.sort((a: any, b: any) => {
-      const getScore = (img: any) => {
-        const str = `${img.link || ""} ${img.source || ""} ${img.imageUrl || ""} ${img.title || ""}`.toLowerCase();
-
-        // Nivel 0 / Máxima Prioridad: Bremen y Wembley (sitios oficiales o títulos específicos de la marca)
-        if (
-          str.includes("brementools") ||
-          str.includes("bremen") ||
-          str.includes("wembley")
-        ) {
-          return 0;
-        }
-
-        // Nivel 1: Otros sitios oficiales
-        if (
-          str.includes("totalbusiness") ||
-          str.includes("hamilton") ||
-          str.includes("lusqtoff") ||
-          str.includes("milwaukeetool") ||
-          str.includes("dewalt") ||
-          str.includes("bosch")
-        ) {
-          return 1;
-        }
-
-        // Nivel 2: Mercado Libre
-        if (str.includes("mercadolibre") || str.includes("mlstatic")) {
-          return 2;
-        }
-
-        // Nivel 3: Otros
-        return 3;
-      };
-      return getScore(a) - getScore(b);
-    });
+    // Filtrar válidas y conservar el orden natural de relevancia
+    const validImages = images.filter((img: any) => img.imageUrl && img.imageUrl.startsWith("http"));
 
     // Retornar hasta 10 candidatos para que el usuario elija
     const candidates = validImages.slice(0, 10).map((img: any, idx: number) => ({

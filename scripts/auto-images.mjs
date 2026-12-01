@@ -107,35 +107,7 @@ async function main() {
           return matches >= 2 || (nameWords.length <= 2 && matches >= 1);
         });
 
-        // ORDENAMIENTO POR NIVELES (El toque maestro)
-        validImages.sort((a, b) => {
-           const getScore = (img) => {
-               const str = (img.link || img.source || img.imageUrl || "").toLowerCase();
-               
-               // Nivel 1: Páginas Oficiales
-               if (str.includes("totalbusiness") || 
-                   str.includes("hamilton") || 
-                   str.includes("brementools") || 
-                   str.includes("lusqtoff") || 
-                   str.includes("milwaukeetool") || 
-                   str.includes("dewalt") || 
-                   str.includes("bosch")) {
-                   return 1;
-               }
-               
-               // Nivel 2: Mercado Libre
-               if (str.includes("mercadolibre") || str.includes("mlstatic")) {
-                   return 2;
-               }
-               
-               // Nivel 3: Resto de internet
-               return 3;
-           };
-           
-           return getScore(a) - getScore(b); // Menor puntaje va primero (Nivel 1 > Nivel 2 > Nivel 3)
-        });
-
-        // Finalmente nos quedamos con las 3 mejores
+        // Nos quedamos con las 3 primeras según la relevancia natural de búsqueda
         validImages = validImages.slice(0, 3);
         
         if (validImages.length > 0) {
